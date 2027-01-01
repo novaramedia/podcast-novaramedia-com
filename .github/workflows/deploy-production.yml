@@ -69,12 +69,6 @@ jobs:
       - name: Check PHP syntax
         run: git ls-files -z '*.php' | xargs -0 -n1 php -l
 
-      - name: Export the theme
-        run: |
-          mkdir "$RUNNER_TEMP/theme"
-          git archive HEAD | tar -x -C "$RUNNER_TEMP/theme"
-          rm -rf "$RUNNER_TEMP/theme/.github"
-
       - name: Set up SSH
         env:
           SSH_KEY: ${{ secrets.KINSTA_SSH_KEY }}
@@ -98,12 +92,29 @@ jobs:
           } > ~/.ssh/config
           ssh kinsta "test -f public/wp-content/themes/$THEME/style.css"
 
-      # No -t: changed files get a fresh modified time, so PHP's opcode cache
-      # notices them even when rolling back to older files.
-      - name: Copy the theme to the live site
+      # The server pulls from GitHub over HTTPS; the repository is public, so it
+      # needs no key of its own. The first deploy turns the existing theme folder
+      # into a git checkout in place. Checking out the commit tested above, not
+      # the tag name, means a tag moved mid-run can't change what ships.
+      - name: Pull the tag on the live site
         run: |
-          rsync -rlpc --chmod=D755,F644 --delay-updates --delete-delay --itemize-changes \
-            "$RUNNER_TEMP/theme/" "kinsta:public/wp-content/themes/$THEME/"
+          sha=$(git rev-parse HEAD)
+          ssh kinsta "TAG='$TAG' SHA='$sha' REPO='$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git' THEME='$THEME' bash -s" <<'REMOTE'
+          set -euo pipefail
+          umask 022
+          cd "public/wp-content/themes/$THEME"
+          if [ ! -d .git ]; then
+            echo "No git checkout here yet, creating one"
+            git init -q
+            git remote add origin "$REPO"
+          fi
+          git fetch -q --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          git checkout -q --force --detach "$SHA"
+          git clean -fd
+          test "$(git rev-parse HEAD)" = "$SHA"
+          test -z "$(git status --porcelain)"
+          git log -1 --oneline
+          REMOTE
 
       - name: Clear the page cache
         run: ssh kinsta "cd public && wp kinsta cache purge --site"
