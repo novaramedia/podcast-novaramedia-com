@@ -1,0 +1,146 @@
+# Deploy to Production
+#
+# Publishing a GitHub release deploys that release's tag to
+# podcast.novaramedia.com. Run it by hand from the Actions tab to redeploy a
+# tag, or to roll back to an older one.
+#
+# dist/ is committed, so there is no build step here.
+#
+# The secrets belong to the `production` environment, which should only accept
+# the master branch and v* tags. Setup is described in the README.
+
+name: Deploy to Production
+
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag to deploy, e.g. v1.4.0'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: podcast-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: production
+      url: https://podcast.novaramedia.com
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      THEME: podcast-novaramedia-com
+      SITE_URL: https://podcast.novaramedia.com
+
+    steps:
+      - name: Check the tag name
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$TAG' is not a version tag like v1.4.0"
+            exit 1
+          fi
+
+      - name: Checkout the tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the release is on master and its version matches
+        run: |
+          if ! git merge-base --is-ancestor HEAD origin/master; then
+            echo "::error::$TAG is not on master"
+            exit 1
+          fi
+          version=$(sed -n 's/^Version:[[:space:]]*//p' style.css | tr -d '\r')
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::style.css says $version but the tag is $TAG"
+            exit 1
+          fi
+
+      - name: Check PHP syntax
+        run: git ls-files -z '*.php' | xargs -0 -n1 php -l
+
+      - name: Set up SSH
+        env:
+          SSH_KEY: ${{ secrets.KINSTA_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.KINSTA_SSH_KNOWN_HOSTS }}
+          SSH_HOST: ${{ secrets.KINSTA_SSH_HOST }}
+          SSH_PORT: ${{ secrets.KINSTA_SSH_PORT }}
+          SSH_USER: ${{ secrets.KINSTA_SSH_USER }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          (umask 077 && printf '%s\n' "$SSH_KEY" > ~/.ssh/kinsta_key)
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          {
+            echo "Host kinsta"
+            echo "  HostName $SSH_HOST"
+            echo "  Port $SSH_PORT"
+            echo "  User $SSH_USER"
+            echo "  IdentityFile ~/.ssh/kinsta_key"
+            echo "  IdentitiesOnly yes"
+            echo "  StrictHostKeyChecking yes"
+          } > ~/.ssh/config
+          ssh kinsta "test -f public/wp-content/themes/$THEME/style.css"
+
+      # The server pulls from GitHub over HTTPS; the repository is public, so it
+      # needs no key of its own. The first deploy turns the existing theme folder
+      # into a git checkout in place. Checking out the commit tested above, not
+      # the tag name, means a tag moved mid-run can't change what ships.
+      - name: Pull the tag on the live site
+        run: |
+          sha=$(git rev-parse HEAD)
+          ssh kinsta "TAG='$TAG' SHA='$sha' REPO='$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git' THEME='$THEME' bash -s" <<'REMOTE'
+          set -euo pipefail
+          umask 022
+          cd "public/wp-content/themes/$THEME"
+          if [ ! -d .git ]; then
+            echo "No git checkout here yet, creating one"
+            git init -q
+            git remote add origin "$REPO"
+          fi
+          git fetch -q --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          git checkout -q --force --detach "$SHA"
+          git clean -fd
+          test "$(git rev-parse HEAD)" = "$SHA"
+          test -z "$(git status --porcelain)"
+          git log -1 --oneline
+          REMOTE
+
+      - name: Clear the page cache
+        run: ssh kinsta "cd public && wp kinsta cache purge --site"
+
+      # Requests are made from the server, where GitHub's addresses can't be
+      # challenged by Cloudflare. The query string skips the page cache.
+      - name: Check the live site
+        run: |
+          live=$(ssh kinsta "cd public && wp eval 'echo wp_get_theme()->get( \"Version\" );'")
+          if [ "v$live" != "$TAG" ]; then
+            echo "::error::The live theme reports '$live', expected $TAG"
+            exit 1
+          fi
+          check="deploy-check=$GITHUB_RUN_ID"
+          ssh kinsta "curl -fsS --max-time 30 -o /dev/null '$SITE_URL/?$check'"
+          items=$(ssh kinsta "curl -fsS --max-time 60 '$SITE_URL/feed/podcast/?redirect=no&$check'" | grep -c '<item>' || true)
+          if [ "$items" -lt 1 ]; then
+            echo "::error::The main podcast feed has no episodes"
+            exit 1
+          fi
+          echo "$TAG is live. The main feed has $items episodes." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Explain how to roll back
+        if: failure()
+        run: echo "If the live site is affected, run this workflow by hand with the previous version tag." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the SSH key
+        if: always()
+        run: rm -f ~/.ssh/kinsta_key

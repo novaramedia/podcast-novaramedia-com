@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Publishing a GitHub release now deploys it to the live site; the same workflow can be run by hand to redeploy or roll back
+
 ### Security
 
 - Account usernames are no longer visible to logged-out visitors: closed the REST users routes, author pages and feeds, the users sitemap and the author link in oEmbed responses
