@@ -31,6 +31,7 @@ get_template_part( 'lib/meta-boxes' );
 get_template_part( 'lib/audio-url-fix' );
 get_template_part( 'lib/cli-commands' );
 get_template_part( 'lib/security' );
+get_template_part( 'lib/two-factor' );
 
 /**
  * Deregister unneeded WordPress helper JavaScript files.

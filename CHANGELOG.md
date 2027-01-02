@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Two-factor login is compulsory once the Two-Factor plugin is active: anyone without an authenticator app is emailed a code when they log in
 - Account usernames are no longer visible to logged-out visitors: closed the REST users routes, author pages and feeds, the users sitemap and the author link in oEmbed responses
 - Login and lost password forms now answer the same way whether or not the account exists
 
