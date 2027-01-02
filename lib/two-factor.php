@@ -12,8 +12,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 /**
  * Turn on emailed codes for anyone without a working two-factor method.
  *
- * Backup codes alone do not count: once they run out, the plugin would let the user in
- * with only a password.
+ * Backup codes don't count as a method on their own. Each works only once, and when
+ * none are left the plugin would ask for just a password. So anyone who only has
+ * backup codes gets emailed codes too.
  *
  * @param string[] $enabled Provider keys the user has enabled.
  * @param int      $user_id User ID.
